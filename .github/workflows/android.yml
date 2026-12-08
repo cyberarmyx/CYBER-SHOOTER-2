@@ -1,1 +1,73 @@
 
+name: CYBER SHOOTER 2 Android Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "godot-project.zip"
+      - ".github/workflows/android.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Export Android APK
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:4.3.0
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract and validate project
+        run: |
+          set -eux
+          unzip -t godot-project.zip
+          mkdir -p game
+          unzip -q godot-project.zip -d game
+          test -f game/project.godot
+          test -f game/export_presets.cfg
+
+      - name: Import Godot project
+        run: |
+          godot --version
+          godot --headless --path game --editor --quit
+
+      - name: Configure debug signing
+        run: |
+          set -eux
+          mkdir -p "$HOME/.android"
+          keytool -genkeypair -v \
+            -keystore "$HOME/.android/debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" \
+            -keyalg RSA -keysize 2048 -validity 10000
+
+          sed -i "s|keystore/debug=.*|keystore/debug=$HOME/.android/debug.keystore|" game/export_presets.cfg
+          sed -i 's|keystore/debug_user=.*|keystore/debug_user=androiddebugkey|' game/export_presets.cfg
+          sed -i 's|keystore/debug_password=.*|keystore/debug_password=android|' game/export_presets.cfg
+
+      - name: Export Android APK
+        run: |
+          set -eux
+          mkdir -p game/build
+          godot --headless --path game \
+            --export-debug "Android" \
+            game/build/CYBER-SHOOTER-2-debug.apk
+          test -s game/build/CYBER-SHOOTER-2-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CYBER-SHOOTER-2-Android-debug
+          path: game/build/CYBER-SHOOTER-2-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
