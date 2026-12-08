@@ -130,26 +130,63 @@ jobs:
             -validity 10000
 
           python3 - <<'PY'
+          import os
           from pathlib import Path
 
           path = Path("game/export_presets.cfg")
-          content = path.read_text()
+          lines = path.read_text().splitlines()
 
-          replacements = {
-              'keystore/debug=""': 'keystore/debug="/github/home/.android/debug.keystore"',
-              'keystore/debug_user=""': 'keystore/debug_user="androiddebugkey"',
-              'keystore/debug_password=""': 'keystore/debug_password="android"',
+          section_name = "[preset.0.options]"
+
+          if section_name not in lines:
+              raise SystemExit("Android export options section not found.")
+
+          start = lines.index(section_name) + 1
+          end = start
+
+          while end < len(lines) and not lines[end].startswith("["):
+              end += 1
+
+          desired = {
+              "keystore/debug": f'"{os.environ["HOME"]}/.android/debug.keystore"',
+              "keystore/debug_user": '"androiddebugkey"',
+              "keystore/debug_password": '"android"',
           }
 
-          for old, new in replacements.items():
-              if old not in content:
-                  raise SystemExit(f"Expected export preset setting not found: {old}")
-              content = content.replace(old, new, 1)
+          for key, value in desired.items():
+              matches = [
+                  i for i in range(start, end)
+                  if lines[i].split("=", 1)[0].strip() == key
+              ]
 
-          path.write_text(content)
+              replacement = f"{key}={value}"
+
+              if matches:
+                  lines[matches[0]] = replacement
+                  for duplicate in reversed(matches[1:]):
+                      del lines[duplicate]
+                      end -= 1
+              else:
+                  lines.insert(end, replacement)
+                  end += 1
+
+          path.write_text("\n".join(lines) + "\n")
+
+          updated = path.read_text()
+
+          for key in desired:
+              if not any(
+                  line.split("=", 1)[0].strip() == key
+                  for line in updated.splitlines()
+                  if "=" in line
+              ):
+                  raise SystemExit(f"Signing setting missing after update: {key}")
+
+          print("Debug signing settings configured successfully.")
           PY
 
           grep -n 'keystore/debug' game/export_presets.cfg
+          test -s "$HOME/.android/debug.keystore"
 
       - name: Import Godot project
         run: |
