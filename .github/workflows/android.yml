@@ -17,6 +17,7 @@ jobs:
   build:
     name: Export Android APK
     runs-on: ubuntu-latest
+
     container:
       image: barichello/godot-ci:4.3
 
@@ -24,44 +25,152 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install and configure Android dependencies
+        run: |
+          set -eux
+
+          apt-get update
+          apt-get install -y openjdk-17-jdk unzip wget
+
+          export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+          export ANDROID_HOME="/usr/lib/android-sdk"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+
+          SDKMANAGER="$(find "$ANDROID_HOME" -type f -name sdkmanager | head -n 1)"
+          test -n "$SDKMANAGER"
+          chmod +x "$SDKMANAGER"
+
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses || true
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            "platform-tools" \
+            "platforms;android-33" \
+            "platforms;android-34" \
+            "platforms;android-35" \
+            "build-tools;33.0.2" \
+            "build-tools;34.0.0" \
+            "build-tools;35.0.0"
+
+          java -version
+          javac -version
+          "$ANDROID_HOME/platform-tools/adb" version
+
+      - name: Install matching Godot Android export templates
+        run: |
+          set -eux
+
+          TEMPLATE_URL="https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz"
+
+          mkdir -p /tmp/godot-templates
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.3.stable"
+
+          wget -O /tmp/godot-templates/templates.tpz "$TEMPLATE_URL"
+
+          unzip -q /tmp/godot-templates/templates.tpz \
+            -d /tmp/godot-templates/extracted
+
+          TEMPLATE_DIR="$(find /tmp/godot-templates/extracted \
+            -type f -name android_debug.apk -printf '%h\n' | head -n 1)"
+
+          test -n "$TEMPLATE_DIR"
+
+          cp "$TEMPLATE_DIR"/* \
+            "$HOME/.local/share/godot/export_templates/4.3.stable/"
+
+          test -s "$HOME/.local/share/godot/export_templates/4.3.stable/android_debug.apk"
+          test -s "$HOME/.local/share/godot/export_templates/4.3.stable/android_release.apk"
+
       - name: Extract and validate project
         run: |
           set -eux
+
           unzip -t godot-project.zip
+
           mkdir -p game
           unzip -q godot-project.zip -d game
+
           test -f game/project.godot
           test -f game/export_presets.cfg
 
-      - name: Import Godot project
+      - name: Configure Godot Android SDK and Java paths
         run: |
-          godot --version
-          godot --headless --path game --editor --quit
+          set -eux
+
+          mkdir -p "$HOME/.config/godot"
+
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "/usr/lib/android-sdk"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF
+
+          cat "$HOME/.config/godot/editor_settings-4.tres"
 
       - name: Configure debug signing
         run: |
           set -eux
+
           mkdir -p "$HOME/.android"
+
           keytool -genkeypair -v \
             -keystore "$HOME/.android/debug.keystore" \
             -storepass android \
             -alias androiddebugkey \
             -keypass android \
             -dname "CN=Android Debug,O=Android,C=US" \
-            -keyalg RSA -keysize 2048 -validity 10000
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000
 
-          sed -i "s|keystore/debug=.*|keystore/debug=$HOME/.android/debug.keystore|" game/export_presets.cfg
-          sed -i 's|keystore/debug_user=.*|keystore/debug_user=androiddebugkey|' game/export_presets.cfg
-          sed -i 's|keystore/debug_password=.*|keystore/debug_password=android|' game/export_presets.cfg
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("game/export_presets.cfg")
+          content = path.read_text()
+
+          replacements = {
+              'keystore/debug=""': 'keystore/debug="/github/home/.android/debug.keystore"',
+              'keystore/debug_user=""': 'keystore/debug_user="androiddebugkey"',
+              'keystore/debug_password=""': 'keystore/debug_password="android"',
+          }
+
+          for old, new in replacements.items():
+              if old not in content:
+                  raise SystemExit(f"Expected export preset setting not found: {old}")
+              content = content.replace(old, new, 1)
+
+          path.write_text(content)
+          PY
+
+          grep -n 'keystore/debug' game/export_presets.cfg
+
+      - name: Import Godot project
+        run: |
+          set -eux
+
+          godot --version
+          godot --headless --path game --editor --quit
 
       - name: Export Android APK
         run: |
           set -eux
+
           mkdir -p game/build
+
           godot --headless --path game \
             --export-debug "Android" \
             game/build/CYBER-SHOOTER-2-debug.apk
+
           test -s game/build/CYBER-SHOOTER-2-debug.apk
+
+          ls -lh game/build/CYBER-SHOOTER-2-debug.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -70,4 +179,3 @@ jobs:
           path: game/build/CYBER-SHOOTER-2-debug.apk
           if-no-files-found: error
           retention-days: 14
-
